@@ -7,9 +7,9 @@ Wants=network-online.target
 
 [Service]
 ExecStart=%h/.local/bin/snowflake-listen
-# když spojení spadne (bez internetu, restart serveru), zkusit znovu za 30 s
+# když spojení spadne (změna sítě, bez internetu, restart serveru), znovu za 10 s
 Restart=on-failure
-RestartSec=30
+RestartSec=10
 
 [Install]
 WantedBy=default.target

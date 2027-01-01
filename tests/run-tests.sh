@@ -87,6 +87,8 @@ done
 if [[ " $* " == *" -N "* ]]; then
   [ -n "${FAKE_STREAM:-}" ] && cat "$FAKE_STREAM"
   [ -n "${FAKE_CURL_ERR:-}" ] && echo "$FAKE_CURL_ERR" >&2
+  # mrtvé spojení: nic nepošle a visí
+  [ -n "${FAKE_STREAM_HANG:-}" ] && { echo "$$" > "$T/curl.pid"; sleep "$FAKE_STREAM_HANG"; }
   exit "${FAKE_CURL_RC:-0}"
 fi
 echo "curl-data $(cat)" >> "$CALLS"
@@ -198,6 +200,7 @@ check "zapnut časovač oznámení" has_call "systemctl --user enable --now snow
 check "zapnut posluchač povelů" bash -c "grep -qF 'systemctl --user enable snowflake-listen.service' '$CALLS' && test -f '$HOME/.config/systemd/user/snowflake-listen.service' && test -x '$I/bin/snowflake-listen'"
 check "interval oznámení 30 min" grep -q "OnUnitActiveSec=30min" "$HOME/.config/systemd/user/snowflake-notify.timer.d/10-interval.conf"
 check "časovač má pojistku po (re)startu (OnActiveSec)" grep -q "^OnActiveSec=5min" "$HOME/.config/systemd/user/snowflake-notify.timer"
+check "pojistka přežije doplněk s intervalem (ten pravidla maže)" bash -c "sed -n '/^OnUnitActiveSec=\$/,\$p' '$HOME/.config/systemd/user/snowflake-notify.timer.d/10-interval.conf' | grep -q '^OnActiveSec=5min'"
 check "zkušební oznámení: adresa s kanálem v konfiguraci curl" has_call 'curl-config url = "https://ntfy.sh/tajny_kanal_123"'
 check "kanál NENÍ v parametrech curl" bash -c "! grep '^curl-argv' '$CALLS' | grep -q tajny_kanal_123"
 check "Snowflake spuštěn" has_call "systemctl --user restart snowflake-proxy.service"
@@ -320,6 +323,13 @@ check "povel „souhrn“ napsaný velkým písmenem taky funguje" has_call "sta
 FAKE_CURL_ERR="curl: (6) Could not resolve host for kanal_a and tk_tajny_token_99" FAKE_CURL_RC=6 \
     bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1
 check "chybová hláška curl bez kanálu a tokenu" bash -c "grep -q 'Could not resolve' '$T/out' && ! grep -qE 'kanal_a|tk_tajny' '$T/out'"
+printf '{"event":"open"}\n' > "$FAKE_STREAM"
+start=$(date +%s)
+FAKE_STREAM_HANG=20 SFT_LISTEN_IDLE=2 bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1; rc=$?
+took=$(( $(date +%s) - start ))
+check "mrtvé spojení pozná do pár sekund a skončí s chybou" bash -c "[ $rc -eq 1 ] && [ $took -lt 8 ] && grep -q 'spojení je nejspíš mrtvé' '$T/out'"
+sleep 0.5
+check "visící curl po sobě nenechá" bash -c "! kill -0 \$(cat '$T/curl.pid') 2>/dev/null"
 sed -i 's/NTFY_ENABLED=yes/NTFY_ENABLED=no/' "$HOME/.config/snowflake-proxy-tools/config"
 : > "$CALLS"; bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1; rc=$?
 check "vypnutá oznámení: neposlouchá a skončí bez chyby" bash -c "[ $rc -eq 0 ] && ! grep -q curl '$CALLS'"

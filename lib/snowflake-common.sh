@@ -6,7 +6,7 @@
 # This file is not run on its own, other scripts load it (bash).
 
 SFT_NAME=snowflake-proxy-tools
-SFT_VERSION=0.3.3
+SFT_VERSION=0.3.4
 SFT_UNIT=snowflake-proxy
 SFT_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$SFT_NAME"
 SFT_CONFIG="$SFT_CONFIG_DIR/config"
@@ -115,7 +115,10 @@ sft_human_mins() {
 sft_apply_notify_interval() {
     local d="$SFT_UNIT_DIR/snowflake-notify.timer.d"
     mkdir -p "$d" || return 1
-    printf '# %s\n[Timer]\nOnUnitActiveSec=\nOnUnitActiveSec=%smin\n' \
+    # Prázdné „OnUnitActiveSec=“ smaže VŠECHNA pravidla časovače (i OnActiveSec),
+    # proto se pojistka 5 min po spuštění musí přidat znovu.
+    # An empty assignment resets ALL timer rules, so OnActiveSec is re-added.
+    printf '# %s\n[Timer]\nOnUnitActiveSec=\nOnActiveSec=5min\nOnUnitActiveSec=%smin\n' \
         "$(t "Vytváří Snowflake Proxy Tools, měň v dashboardu." "Made by Snowflake Proxy Tools, change it in the dashboard.")" \
         "$NTFY_INTERVAL_MIN" > "$d/10-interval.conf"
     systemctl --user daemon-reload 2>/dev/null

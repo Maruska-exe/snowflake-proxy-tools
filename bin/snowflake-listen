@@ -22,6 +22,9 @@ done
 
 sft_load_config
 MIN_GAP=${SFT_LISTEN_GAP:-60}   # nejmenší odstup dvou povelů v sekundách
+# ntfy posílá každých 45 s „keepalive“. Když 90 s nepřijde nic, spojení je mrtvé
+# (typicky po změně sítě nebo Wi-Fi) a je potřeba se připojit znovu.
+IDLE=${SFT_LISTEN_IDLE:-90}
 
 if [ "$NTFY_ENABLED" != yes ] || [ -z "$NTFY_TOPICS" ]; then
     echo "$(t "Oznámení jsou vypnutá nebo chybí kanál, neposlouchám." "Notifications are off or no channel is set, not listening.")"
@@ -53,8 +56,20 @@ mask_err() {
 }
 
 echo "$(t "Poslouchám povely v" "Listening for commands in") $(wc -w <<< "$NTFY_TOPICS") $(t "kanálech" "channels")"
+exec 3< <(exec curl -sS -N --connect-timeout 15 -K <(curl_config) 2> >(mask_err))
+CURL_PID=$!
+trap 'kill "$CURL_PID" 2>/dev/null' EXIT
+
 last=0
-while IFS= read -r line; do
+while true; do
+    IFS= read -r -t "$IDLE" line <&3; rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -gt 128 ]; then
+            echo "$(t "Od ntfy $IDLE s nic nepřišlo, spojení je nejspíš mrtvé (změna sítě?)." \
+                      "Nothing from ntfy for $IDLE s, the connection is probably dead (network change?).")" >&2
+        fi
+        break
+    fi
     is_command "$line" || continue
     now=$(date +%s)
     if [ $((now - last)) -lt "$MIN_GAP" ]; then
@@ -64,7 +79,7 @@ while IFS= read -r line; do
     last=$now
     echo "$(t "Povel z ntfy: posílám souhrn." "Command from ntfy: sending the summary.")"
     systemctl --user start --no-block snowflake-notify.service
-done < <(curl -sS -N --connect-timeout 15 -K <(curl_config) 2> >(mask_err))
+done
 
 echo "$(t "Spojení s ntfy skončilo, za chvíli to zkusím znovu." "The ntfy connection ended, retrying shortly.")" >&2
 exit 1
