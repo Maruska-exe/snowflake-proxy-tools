@@ -1,0 +1,23 @@
+# Příklad nastavení Snowflake Proxy Tools / example settings
+# Skutečné nastavení je v ~/.config/snowflake-proxy-tools/config a vytvoří ho instalátor.
+# The real settings live in ~/.config/snowflake-proxy-tools/config, the installer creates them.
+# Měň ho radši v dashboardu (klávesa N). / Better change it in the dashboard (key N).
+#
+# Řádky s # jsou komentáře. / Lines with # are comments.
+
+# obnovení dashboardu v sekundách / dashboard refresh in seconds
+REFRESH=60
+# oznámení přes ntfy: yes/no / ntfy notifications: yes/no
+NTFY_ENABLED=no
+NTFY_SERVER=https://ntfy.sh
+# kanály oddělené mezerou — TAJNÉ, nikdy je nedávej do repozitáře
+# channels separated by spaces — SECRET, never commit them
+NTFY_TOPICS="SEM-NAPIS-NAZEV-KANALU"
+# token jen pro vlastní server s přihlášením / token only for your own server with login
+NTFY_TOKEN=""
+# jak často posílat souhrn (minuty) / how often to send the summary (minutes)
+NTFY_INTERVAL_MIN=30
+# upozornit, když proxy neběží / alert when the proxy is down
+NTFY_ALERT_DOWN=yes
+# jazyk: cs = čeština, en = English, auto = podle systému / language: cs, en or auto (system)
+UI_LANG=auto

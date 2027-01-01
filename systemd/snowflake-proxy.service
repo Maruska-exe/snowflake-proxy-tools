@@ -1,0 +1,27 @@
+# Snowflake Proxy Tools — Snowflake proxy v kontejneru Podman / in a Podman container
+[Unit]
+Description=Snowflake Proxy (Tor)
+Documentation=https://snowflake.torproject.org/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# počkat na správný čas z internetu / wait for correct time from the internet
+ExecStartPre=%h/.local/bin/snowflake-wait-time
+ExecStartPre=-@PODMAN@ rm -f snowflake-proxy
+# --pull=newer: při každém startu stáhne novější verzi Snowflake, když je k dispozici
+# (bez internetu použije tu, která už je stažená) / updates Snowflake on every start
+ExecStart=@PODMAN@ run --rm --name snowflake-proxy \
+  --network host \
+  --pull=newer \
+  docker.io/thetorproject/snowflake-proxy:latest \
+  -capacity 30 -summary-interval 1m
+ExecStop=@PODMAN@ stop snowflake-proxy
+# 143 = ukončení na požádání (Zastavit / X), žádná chyba / stop on request, not a failure
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=6min
+
+[Install]
+WantedBy=default.target

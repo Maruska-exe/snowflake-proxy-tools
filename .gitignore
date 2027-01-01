@@ -1,0 +1,13 @@
+# Skutečné nastavení s tajnými kanály nikdy do repozitáře, jen config.example
+# Never commit real settings with secret channels, only config.example
+config
+*.config
+!config.example
+.snowflake-ntfy-topic
+*.topic
+*.token
+# záznamy, zálohy, dočasné soubory / logs, backups, temp files
+*.log
+backup-*/
+*.tmp
+*.bak*

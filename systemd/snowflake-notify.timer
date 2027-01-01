@@ -1,0 +1,12 @@
+# Snowflake Proxy Tools — jak často posílat souhrn / how often to send the summary
+# Interval měň v dashboardu (N → 3), zapisuje se do snowflake-notify.timer.d/
+[Unit]
+Description=Snowflake summary via ntfy (timer)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

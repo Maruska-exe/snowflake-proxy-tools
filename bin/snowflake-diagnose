@@ -1,0 +1,225 @@
+#!/bin/bash
+# snowflake-diagnose — diagnostika spojení / connection diagnostics
+#
+# Zkontroluje službu, kontejner, čas, síť, DNS, spojení na servery Snowflake
+# a ntfy a vysvětlí typ NAT. Výsledek uloží do souboru
+# ~/.local/share/snowflake-proxy-tools/diagnostika-DATUM.txt
+#
+# V okně terminálu se výsledek otevře v prohlížeči (šipky nebo kolečko = posun,
+# Esc = zpět). Na obrazovce je barevný, v souboru čistý text.
+#
+# Soubor neobsahuje kanály ntfy ani token. Nezjišťuje tvoji veřejnou IP.
+
+SELF_DIR=$(dirname "$(readlink -f "$0")")
+for _lib in "$SELF_DIR/../lib/snowflake-common.sh" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/snowflake-proxy-tools/lib/snowflake-common.sh"; do
+    [ -f "$_lib" ] && { . "$_lib"; break; }
+done
+[ -n "${SFT_NAME:-}" ] || { echo "missing snowflake-common.sh" >&2; exit 1; }
+
+sft_load_config
+mkdir -p "$SFT_DATA_DIR"
+REPORT="$SFT_DATA_DIR/diagnostika-$(date +%Y%m%d-%H%M%S).txt"
+[ -e "$REPORT" ] && REPORT="${REPORT%.txt}-$$.txt"
+( umask 077; : > "$REPORT" )
+SCREEN=$(mktemp "${TMPDIR:-/tmp}/snowflake-diag.XXXXXX")
+trap 'rm -f "$SCREEN"' EXIT
+PROBLEMS=()
+
+# barvy jako v dashboardu / same colours as the dashboard
+R=$'\e[0m'; BOLD=$'\e[1m'; DIM=$'\e[2m'
+GREEN=$'\e[38;5;83m'; RED=$'\e[38;5;196m'; YELLOW=$'\e[38;5;220m'
+CYAN=$'\e[38;5;87m'; PURPLE=$'\e[38;5;213m'; PINK=$'\e[38;5;218m'; WHITE=$'\e[38;5;255m'
+
+# V okně terminálu se výsledek ukáže až celý v prohlížeči,
+# jinak (třeba v testech) se vypisuje průběžně.
+INTERACTIVE=""
+[ -t 0 ] && [ -t 1 ] && INTERACTIVE=1
+
+# $1 = čistý text do souboru, $2 = barevný text na obrazovku
+emit() {
+    printf '%s\n' "$1" >> "$REPORT"
+    printf '%s\n' "$2" >> "$SCREEN"
+    [ -n "$INTERACTIVE" ] || printf '%s\n' "$2"
+}
+out()  { emit "$*" "$*"; }
+dim()  { emit "$*" "${DIM}$*${R}"; }
+good() { emit "  ✔ $*" "  ${GREEN}✔${R} $*"; }
+warn() { emit "  ! $*" "  ${YELLOW}${BOLD}!${R} ${YELLOW}$*${R}"; PROBLEMS+=("$*"); }
+badl() { emit "  ✘ $*" "  ${RED}${BOLD}✘ $*${R}"; PROBLEMS+=("$*"); }
+head_() {
+    emit "" ""
+    emit "── $* ──" "${PURPLE}─── ${BOLD}$*${R}${PURPLE} $(printf '─%.0s' $(seq 1 $((44 - ${#1}))))${R}"
+    [ -n "$INTERACTIVE" ] && printf '\r\e[K  %s⏳ %s %s…%s' "$DIM" "$(t "Kontroluji:" "Checking:")" "$*" "$R"
+}
+
+TITLE=$(t "DIAGNOSTIKA" "DIAGNOSTICS")
+[ -n "$INTERACTIVE" ] && { clear; printf '\n  %s🩺 %s%s\n' "$PINK" "$(t "Diagnostika běží, chvilku to potrvá…" "Diagnostics running, this takes a moment…")" "$R"; }
+printf '%s\n' "Snowflake Proxy Tools $SFT_VERSION — $(t "diagnostika" "diagnostics")" >> "$REPORT"
+printf '%s\n' "${PURPLE}╔════════════════════════════════════════════════╗${R}" \
+              "${PURPLE}║       ${PINK}🩺  ${BOLD}SNOWFLAKE PROXY — $(printf '%-11s' "$TITLE")${R}${PURPLE}        ║${R}" \
+              "${PURPLE}╚════════════════════════════════════════════════╝${R}" >> "$SCREEN"
+[ -n "$INTERACTIVE" ] || tail -n 3 "$SCREEN"
+dim "  $(date '+%Y-%m-%d %H:%M:%S %Z') · $(hostname)"
+dim "  $(t "(Neobsahuje kanály ntfy ani token. Veřejná IP se nezjišťuje.)" "(Contains no ntfy channels or token. Public IP is not looked up.)")"
+
+# 1. služba
+head_ "$(t "Služba Snowflake" "Snowflake service")"
+status=$(systemctl --user is-active "$SFT_UNIT" 2>/dev/null)
+if [ "$status" = active ]; then
+    secs=$(sft_uptime_secs)
+    good "$(t "běží" "running") (uptime $( [ "$secs" -ge 0 ] && sft_fmt_dur "$secs" || echo ?))"
+else
+    badl "$(t "neběží, stav:" "not running, state:") ${status:-?} $(t "→ v dashboardu zmáčkni P" "→ press P in the dashboard")"
+fi
+restarts=$(systemctl --user show "$SFT_UNIT" -p NRestarts --value 2>/dev/null)
+if [[ "$restarts" =~ ^[0-9]+$ ]] && [ "$restarts" -gt 0 ]; then
+    warn "$(t "služba od startu počítače sama spadla a restartovala se" "the service crashed and restarted itself") ${restarts}× $(t "(podrobnosti níž v logu)" "(details in the log below)")"
+fi
+[ "$(systemctl --user is-enabled "$SFT_UNIT" 2>/dev/null)" = enabled ] \
+    && good "$(t "spouští se po zapnutí počítače" "starts when the computer starts")" \
+    || dim "  · $(t "po zapnutí počítače se sama nespouští" "does not start with the computer")"
+
+# 2. kontejner
+head_ "$(t "Kontejner" "Container")"
+if command -v podman >/dev/null 2>&1; then
+    cst=$(podman ps --filter name=snowflake-proxy --format '{{.Status}}' 2>/dev/null | head -n 1)
+    [ -n "$cst" ] && good "$(t "kontejner snowflake-proxy:" "container snowflake-proxy:") $cst" \
+                  || badl "$(t "kontejner snowflake-proxy neběží" "container snowflake-proxy is not running")"
+    created=$(podman image inspect docker.io/thetorproject/snowflake-proxy:latest --format '{{.Created}}' 2>/dev/null | cut -c1-10)
+    [ -n "$created" ] && dim "  · $(t "verze Snowflake z" "Snowflake version from") $created"
+else
+    badl "$(t "chybí program podman" "podman is missing")"
+fi
+
+# 3. čas
+head_ "$(t "Čas" "Time")"
+if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
+    good "$(t "hodiny jsou synchronizované z internetu" "the clock is synchronized from the internet")"
+else
+    warn "$(t "hodiny NEJSOU synchronizované, šifrovaná spojení můžou selhávat" "the clock is NOT synchronized, encrypted connections may fail")"
+fi
+
+# 4. síť
+head_ "$(t "Síť" "Network")"
+dev=$(ip route show default 2>/dev/null | awk '/default/ {for (i=1;i<=NF;i++) if ($i=="dev") print $(i+1); exit}')
+if [ -n "$dev" ]; then
+    addr=$(ip -4 -br addr show "$dev" 2>/dev/null | awk '{print $3}')
+    good "$(t "výchozí cesta přes" "default route via") $dev ${addr:+($addr)}"
+else
+    badl "$(t "žádná výchozí cesta do internetu (není připojení?)" "no default route to the internet (not connected?)")"
+fi
+
+# 5. DNS a spojení
+head_ "$(t "DNS a spojení na servery" "DNS and server connections")"
+check_host() { # $1 popis, $2 host, $3 URL
+    if getent hosts "$2" >/dev/null 2>&1; then
+        good "DNS: $2"
+    else
+        badl "DNS: $2 $(t "se nepodařilo přeložit → zkontroluj DNS (VLAN, filtr, Pi-hole)" "could not be resolved → check DNS (VLAN, filter, Pi-hole)")"
+        return
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        local r code time
+        r=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' --max-time 12 "$3" 2>&1 < /dev/null)
+        code=${r%% *}; time=${r#* }
+        if [[ "$code" =~ ^[1-5][0-9][0-9]$ ]]; then
+            good "$1: $(t "dostupné" "reachable") (HTTP $code, ${time%.*}.$(echo "${time#*.}" | cut -c1-2) s)"
+        else
+            badl "$1: $(t "nedostupné" "unreachable") → ${r}"
+        fi
+    fi
+}
+check_host "$(t "zprostředkovatel Snowflake (broker)" "Snowflake broker")" snowflake-broker.torproject.net https://snowflake-broker.torproject.net/
+check_host "$(t "relay Snowflake" "Snowflake relay")" snowflake.torproject.net https://snowflake.torproject.net/
+if [ "$NTFY_ENABLED" = yes ]; then
+    nhost=$(sed -E 's#^https?://([^/:]+).*#\1#' <<< "$NTFY_SERVER")
+    check_host "$(t "server ntfy" "ntfy server")" "$nhost" "$NTFY_SERVER/v1/health"
+else
+    dim "  · $(t "oznámení ntfy jsou vypnutá, server se nezkouší" "ntfy notifications are off, server not tested")"
+fi
+
+# 6. NAT
+head_ "NAT"
+declare -A S=()
+while IFS=$'\t' read -r key val; do [[ "$key" == ev ]] || S[$key]=$val; done < <(sft_stats "$(( $(date +%s) - 8 * 86400 ))")
+nat=${S[nat]:-unknown}
+case "$nat" in
+    unrestricted) nc=$GREEN ;; moderate|restricted) nc=$YELLOW ;; *) nc=$WHITE ;;
+esac
+emit "  $(t "teď:" "now:") $nat" "  ${WHITE}$(t "teď:" "now:")${R} ${nc}${BOLD}$nat${R}"
+emit "  $(sft_nat_explain "$nat")" "  ${CYAN}$(sft_nat_explain "$nat")${R}"
+out "  $(t "zjištění od startu počítače:" "detections since boot:")"
+while IFS= read -r l; do emit "    $l" "    ${YELLOW}$l${R}"; done < <(sft_journal -b -o short-iso 2>/dev/null | grep "NAT type" | tail -n 6 \
+    | awk '{t=$1; sub(/T/, " ", t); sub(/\+.*/, "", t); sub(/.*NAT type: /, ""); print t "  " $0}')
+[ "$nat" = unknown ] && [ "$status" = active ] && warn "$(t "NAT zůstává unknown, Snowflake se nejspíš nedostal na svůj testovací server" "NAT stays unknown, Snowflake probably could not reach its test server")"
+
+# 7. provoz
+head_ "$(t "Provoz" "Traffic")"
+emit "  $(t "poslední hodina:" "last hour:") ${S[h1]:-0} $(t "spojení" "connections"), $(t "dnes:" "today:") ${S[dc]:-0}, $(t "týden:" "week:") ${S[wk]:-0}" \
+     "  ${WHITE}$(t "poslední hodina:" "last hour:")${R} ${CYAN}${S[h1]:-0}${R} $(t "spojení" "connections"), ${WHITE}$(t "dnes:" "today:")${R} ${GREEN}${BOLD}${S[dc]:-0}${R}, ${WHITE}$(t "týden:" "week:")${R} ${GREEN}${S[wk]:-0}${R}"
+if [ "$status" = active ] && [ "${S[wk]:-0}" -eq 0 ] && [ "${secs:-0}" -gt 7200 ]; then
+    warn "$(t "za celý týden žádné spojení, i když proxy běží přes 2 h" "no connection for a whole week although the proxy runs for over 2 h")"
+fi
+
+# 8. log
+head_ "$(t "Poslední hlášky Snowflake (bez minutových souhrnů)" "Latest Snowflake messages (without minute summaries)")"
+while IFS= read -r l; do dim "    $l"; done < <(sft_journal -b -o short-iso 2>/dev/null \
+    | grep -vE "there were [0-9]+ completed|container (create|init|start|attach|died|remove|cleanup)|image pull|Copying (blob|config)|Getting image source|Writing manifest|podman\[[0-9]+\]: snowflake-proxy$" \
+    | tail -n 15 | cut -c1-200)
+
+# shrnutí
+head_ "$(t "Shrnutí" "Summary")"
+if [ ${#PROBLEMS[@]} -eq 0 ]; then
+    emit "  ✔ $(t "Vypadá to dobře, nic jsem nenašla." "Looks good, I found nothing wrong.")" \
+         "  ${GREEN}${BOLD}✔ $(t "Vypadá to dobře, nic jsem nenašla." "Looks good, I found nothing wrong.")${R}"
+else
+    emit "  $(t "Našla jsem" "Found") ${#PROBLEMS[@]} $(t "věcí k prohlédnutí:" "things to look at:")" \
+         "  ${YELLOW}${BOLD}$(t "Našla jsem" "Found") ${#PROBLEMS[@]} $(t "věcí k prohlédnutí:" "things to look at:")${R}"
+    for p in "${PROBLEMS[@]}"; do emit "   • $p" "   ${YELLOW}•${R} $p"; done
+fi
+emit "" ""
+dim "  $(t "Záznam uložen:" "Report saved:") ${REPORT/#$HOME/\~}"
+emit "" ""
+printf '%s\n' "  ${PURPLE}$(t "Vyrobeno s láskou od Maruš a Claude" "Made with love by Maruš & Claude") 💜${R}" >> "$SCREEN"
+printf '%s\n' "  ${DIM}Snowflake Proxy Tools ${SFT_VERSION}${R}" >> "$SCREEN"
+
+# Prohlížeč: šipky / kolečko / PgUp PgDn = posun, Esc = zpět.
+# Kreslí na samostatnou obrazovku (jako htop), kolečko tam posílá šipky.
+viewer() {
+    local lines=() top=0 rows h max i k
+    mapfile -t lines < "$SCREEN"
+    sft_tty_quiet
+    tput smcup 2>/dev/null; tput civis 2>/dev/null
+    printf '\e[?7l'                       # dlouhé řádky oříznout, nezalamovat
+    trap 'printf "\e[?7h"; tput cnorm; tput rmcup; sft_tty_restore; exit 0' INT TERM
+    while true; do
+        rows=$(stty size 2>/dev/null | cut -d' ' -f1); [[ "$rows" =~ ^[0-9]+$ ]] || rows=24
+        h=$((rows - 2)); [ "$h" -lt 5 ] && h=5
+        max=$(( ${#lines[@]} - h )); [ "$max" -lt 0 ] && max=0
+        [ "$top" -gt "$max" ] && top=$max; [ "$top" -lt 0 ] && top=0
+        printf '\e[H\e[2J'
+        for (( i = top; i < top + h && i < ${#lines[@]}; i++ )); do printf '%s\n' "${lines[$i]}"; done
+        printf '\e[%d;1H  %s%s%s %s%sEsc%s %s= %s%s   %s(%d–%d / %d)%s' "$rows" \
+            "$DIM" "$(t "↑ ↓ nebo kolečko = posun ·" "↑ ↓ or wheel = scroll ·")" "$R" "$PINK" "$BOLD" "$R" "$DIM" \
+            "$(t "zpět" "back")" "$R" "$DIM" "$((top + 1))" "$i" "${#lines[@]}" "$R"
+        k=$(read_key) || break
+        case "$k" in
+            UP) top=$((top - 1)) ;;   DOWN|ENTER) top=$((top + 1)) ;;
+            PGUP) top=$((top - h)) ;; PGDN|" ") top=$((top + h)) ;;
+            HOME) top=0 ;;            END) top=$max ;;
+            ESC|q|Q) break ;;
+        esac
+    done
+    printf '\e[?7h'; tput cnorm 2>/dev/null; tput rmcup 2>/dev/null
+    sft_tty_restore
+}
+
+if [ -n "$INTERACTIVE" ]; then
+    printf '\r\e[K'
+    viewer
+elif [ -t 0 ]; then
+    printf '\n  %s%s%s ' "$DIM" "$(t "Stiskni libovolnou klávesu…" "Press any key…")" "$R"
+    IFS= read -rsn1 _
+fi
+exit 0

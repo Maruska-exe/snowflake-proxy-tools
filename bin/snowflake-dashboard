@@ -1,0 +1,464 @@
+#!/bin/bash
+# snowflake-dashboard — živý přehled Snowflake proxy / live Snowflake proxy dashboard
+#
+# Klávesy / keys:
+#   R nebo mezera = načíst čísla znovu / reload numbers
+#   P = restartovat proxy (zeptá se / asks first)
+#   N = nastavení / settings
+#   T = diagnostika spojení / connection diagnostics
+#   Q nebo Ctrl+C = zavřít okno, proxy běží dál / close window, proxy keeps running
+#   X = vypnout Snowflake úplně a zavřít / stop Snowflake completely and close
+#
+# Zkouška bez smyčky / one-shot test:  snowflake-dashboard --once
+
+SELF_DIR=$(dirname "$(readlink -f "$0")")
+for _lib in "$SELF_DIR/../lib/snowflake-common.sh" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/snowflake-proxy-tools/lib/snowflake-common.sh"; do
+    [ -f "$_lib" ] && { . "$_lib"; break; }
+done
+if [ -z "${SFT_NAME:-}" ]; then
+    echo "Chybí / missing: snowflake-common.sh — spusť znovu instalátor / run the installer again" >&2
+    exit 1
+fi
+
+sft_load_config
+
+B_RESET='\033[0m'; B_BOLD='\033[1m'; B_DIM='\033[2m'
+B_GREEN='\033[38;5;83m'; B_RED='\033[38;5;196m'; B_YELLOW='\033[38;5;220m'
+B_CYAN='\033[38;5;87m'; B_PURPLE='\033[38;5;213m'; B_PINK='\033[38;5;218m'
+B_BLUE='\033[38;5;75m'; B_WHITE='\033[38;5;255m'; B_GREY='\033[38;5;245m'
+
+# Podpis. Nedá se vypnout v nastavení. / Signature, not configurable.
+# Texty závislé na jazyce; po změně jazyka v nastavení se sestaví znovu.
+build_texts() {
+    SIGNATURE="$(t "Vyrobeno s láskou od Maruš a Claude" "Made with love by Maruš & Claude") 💜"
+    REFRESH_OPTS=("30|$(t "každých 30 sekund" "every 30 seconds")" "60|$(t "každou minutu" "every minute")"
+                  "300|$(t "každých 5 minut" "every 5 minutes")" "900|$(t "každých 15 minut" "every 15 minutes")"
+                  "3600|$(t "každou hodinu" "every hour")")
+    INTERVAL_OPTS=("15|$(t "každých 15 minut" "every 15 minutes")" "30|$(t "každých 30 minut" "every 30 minutes")"
+                   "60|$(t "každou hodinu" "every hour")" "180|$(t "každé 3 hodiny" "every 3 hours")"
+                   "360|$(t "každých 6 hodin" "every 6 hours")" "1440|$(t "jednou denně" "once a day")")
+    REVEAL_WARN=$(t "Kanál je tajný: kdo ho zná, vidí tvoje oznámení.
+Zobrazit ho celý? Pozor na snímky obrazovky a sdílení obrazovky." \
+"The channel is secret: anyone who knows it can read your notifications.
+Show it in full? Mind screenshots and screen sharing.")
+}
+build_texts
+
+quit() { tput cnorm 2>/dev/null; sft_tty_restore; clear; exit 0; }
+trap quit INT TERM
+
+# Starší historie (víc než 8 dní) se sečte jen jednou při spuštění.
+BASE_FROM=$(( $(date +%s) - 8 * 86400 ))
+
+line() { echo -e "${B_PURPLE}─── ${B_BOLD}$1${B_RESET}${B_PURPLE} $(printf '─%.0s' $(seq 1 $((44 - ${#1}))))${B_RESET}"; }
+
+# Zadání textu v terminálu. Enter = potvrdit, Esc = zrušit (návratový kód 1),
+# Backspace = smazat znak. $1 = "secret" pro skrytý text. Výsledek v LINE.
+read_line() {
+    local secret=${1:-} c
+    LINE=""
+    while true; do
+        IFS= read -rsn1 c || return 1
+        case "$c" in
+            $'\e') IFS= read -rsn5 -t 0.02 _; echo; return 1 ;;
+            "")    echo; return 0 ;;
+            $'\x7f'|$'\b')
+                if [ -n "$LINE" ]; then LINE=${LINE%?}; printf '\b \b'; fi ;;
+            *)     LINE+=$c
+                   if [ "$secret" = secret ]; then printf '•'; else printf '%s' "$c"; fi ;;
+        esac
+    done
+}
+
+# ── Přehled / overview ───────────────────────────────────────────────────
+render() {
+    local status secs
+    status=$(systemctl --user is-active "$SFT_UNIT" 2>/dev/null)
+    secs=$(sft_uptime_secs)
+
+    declare -A S=()
+    local ev=() key val
+    while IFS=$'\t' read -r key val; do
+        if [[ "$key" == ev ]]; then ev+=("$val"); else S[$key]=$val; fi
+    done < <(sft_stats "$BASE_FROM")
+
+    clear
+    echo -e "${B_PURPLE}╔════════════════════════════════════════════════╗${B_RESET}"
+    echo -e "${B_PURPLE}║       ${B_PINK}🌨️  ${B_BOLD}SNOWFLAKE PROXY — LIVE${B_RESET}  ${B_PINK}🌨️${B_PURPLE}           ║${B_RESET}"
+    echo -e "${B_PURPLE}╚════════════════════════════════════════════════╝${B_RESET}"
+    echo
+
+    if [[ "$status" == "active" ]]; then
+        local up_str="?"
+        [ "$secs" -ge 0 ] && up_str=$(sft_fmt_dur "$secs")
+        echo -e "  ${B_WHITE}$(t "Stav:  " "State: ")${B_RESET}  ${B_GREEN}● ${status}${B_RESET}   ${B_WHITE}Uptime:${B_RESET} ${B_CYAN}${up_str}${B_RESET}"
+    else
+        echo -e "  ${B_WHITE}$(t "Stav:  " "State: ")${B_RESET}  ${B_RED}● ${status:-?}${B_RESET}   ${B_DIM}$(t "(P = spustit)" "(P = start)")${B_RESET}"
+    fi
+
+    local nat=${S[nat]} nat_color
+    case "$nat" in
+        unrestricted) nat_color="${B_GREEN}" ;;
+        moderate|restricted) nat_color="${B_YELLOW}" ;;
+        "")           nat_color="${B_DIM}"; nat=$(t "(zjišťuje se…)" "(detecting…)") ;;
+        unknown)      nat_color="${B_GREY}" ;;
+        *)            nat_color="${B_CYAN}" ;;
+    esac
+    echo -e "  ${B_WHITE}NAT:   ${B_RESET}  ${nat_color}${nat}${B_RESET}   ${B_DIM}$(t "(co to je: T)" "(what is it: T)")${B_RESET}"
+    echo
+
+    line "$(t "Poslední minuta" "Last minute")"
+    local last=${S[last]}
+    if [[ -n "$last" ]]; then
+        # "1m0s, there were N completed successful connections. Traffic Relayed ↓ X (…), ↑ Y (…)."
+        local n per down up
+        per=${last%%,*}
+        n=$(sed -nE 's/.*there were ([0-9]+) completed.*/\1/p' <<< "$last")
+        down=$(sed -nE 's/.*↓ ([0-9.]+ [KMG]B \([^)]*\)).*/\1/p' <<< "$last")
+        up=$(sed -nE 's/.*↑ ([0-9.]+ [KMG]B \([^)]*\)).*/\1/p' <<< "$last")
+        echo -e "  $(t "Za" "In") ${per}: ${B_GREEN}${B_BOLD}${n:-?}${B_RESET} $(t "úspěšných spojení" "successful connections")"
+        echo -e "  $(t "Přeneseno:" "Relayed:")  ${B_BLUE}↓ ${down:-?}${B_RESET}   ${B_YELLOW}↑ ${up:-?}${B_RESET}"
+    else
+        echo -e "  ${B_DIM}$(t "(čekám na první souhrn od Snowflake, chodí každou minutu)" "(waiting for the first summary from Snowflake, arrives every minute)")${B_RESET}"
+    fi
+    printf "  ${B_DIM}%s${B_RESET} ${B_GREEN}%d${B_RESET} %s   ${B_BLUE}↓ %s MB${B_RESET}   ${B_YELLOW}↑ %s MB${B_RESET}\n" \
+        "$(t "Posledních 10 min:" "Last 10 min:")" "${S[c10]:-0}" "$(t "spojení" "connections")" "${S[d10]:-0}" "${S[u10]:-0}"
+    echo
+
+    local conn; conn=$(t "spojení" "connections")
+    line "$(t "Agregace" "Totals")"
+    printf "  ${B_WHITE}%-8s${B_RESET} ${B_CYAN}%6d${B_RESET} %s\n" "1h:" "${S[h1]:-0}" "$conn"
+    printf "  ${B_WHITE}%-8s${B_RESET} ${B_CYAN}%6d${B_RESET} %s\n" "6h:" "${S[h6]:-0}" "$conn"
+    printf "  ${B_WHITE}%-8s${B_RESET} ${B_GREEN}${B_BOLD}%6d${B_RESET} %s   ${B_BLUE}↓ %-10s${B_RESET}   ${B_YELLOW}↑ %s${B_RESET}\n" \
+        "$(t "Dnes:" "Today:")" "${S[dc]:-0}" "$conn" "${S[dd]:-0} MB" "${S[du]:-0} MB"
+    printf "  ${B_WHITE}%s${B_RESET} ${B_GREEN}%6d${B_RESET} %s\n" "$(t "Týden:  " "Week:   ")" "${S[wk]:-0}" "$conn"
+    printf "  ${B_WHITE}%-8s${B_RESET} ${B_PINK}${B_BOLD}%6d${B_RESET} %s   ${B_BLUE}↓ %-10s${B_RESET}   ${B_YELLOW}↑ %s${B_RESET}\n" \
+        "$(t "Celkem:" "Total:")" "${S[tc]:-0}" "$conn" "${S[td]:-0} MB" "${S[tu]:-0} MB"
+    echo
+
+    line "$(t "Posledních 5 událostí" "Last 5 events")"
+    local l short
+    for l in "${ev[@]}"; do
+        short=$(echo "$l" | cut -c 1-62)
+        if [[ "$l" == *"there were"* ]]; then echo -e "  ${B_DIM}${short}${B_RESET}"
+        elif [[ "$l" == *NAT* ]]; then echo -e "  ${B_YELLOW}${short}${B_RESET}"
+        else echo -e "  ${B_GREY}${short}${B_RESET}"; fi
+    done
+    echo
+
+    local ntfy_str
+    if [ "$NTFY_ENABLED" = yes ] && [ -n "$NTFY_TOPICS" ]; then
+        ntfy_str="${B_GREEN}$(t "zapnutá" "on")${B_RESET} ${B_DIM}($(sft_human_mins "$NTFY_INTERVAL_MIN"))${B_RESET}"
+    else
+        ntfy_str="${B_DIM}$(t "vypnutá" "off")${B_RESET}"
+    fi
+    line "Info"
+    echo -e "  ${B_WHITE}$(t "Oznámení do mobilu (ntfy):" "Phone notifications (ntfy):")${B_RESET} ${ntfy_str}"
+    echo -e "  ${B_BOLD}${B_WHITE}R${B_RESET}${B_DIM} $(t "jen přepočítá čísla." "only recalculates the numbers.")${B_RESET} ${B_BOLD}${B_WHITE}P${B_RESET}${B_DIM} $(t "Snowflake vypne a zapne, asi na minutu přestane pomáhat." "turns Snowflake off and on, it stops helping for about a minute.")${B_RESET}"
+    echo -e "  ${B_DIM}$(t "načteno" "loaded") $(date +%H:%M:%S), $(t "znovu za" "again in") $(next_in)${B_RESET}"
+    echo
+    echo -e "  ${B_PINK}[R]${B_RESET} $(t "načíst čísla znovu" "reload numbers")       ${B_PINK}[N]${B_RESET} $(t "nastavení" "settings")"
+    echo -e "  ${B_PINK}[P]${B_RESET} $(t "restartovat proxy" "restart the proxy")        ${B_PINK}[T]${B_RESET} $(t "diagnostika" "diagnostics")"
+    echo -e "  ${B_PINK}[Q]${B_RESET} $(t "zavřít okno (proxy běží dál)" "close window (proxy keeps running)")"
+    echo -e "  ${B_PINK}[X]${B_RESET} $(t "vypnout Snowflake úplně a zavřít okno" "turn Snowflake off completely and close")"
+    echo
+    echo -e "  ${B_PURPLE}${SIGNATURE}${B_RESET}"
+    echo -e "  ${B_DIM}Snowflake Proxy Tools ${SFT_VERSION}${B_RESET}"
+}
+
+next_in() { if [ "$REFRESH" -lt 60 ]; then echo "$REFRESH s"; else echo "$((REFRESH / 60)) min"; fi; }
+
+pause() { echo -e "\n  ${B_DIM}$(t "Stiskni libovolnou klávesu…" "Press any key…")${B_RESET}"; read_key >/dev/null; }
+
+restart_proxy() {
+    tput cnorm 2>/dev/null
+    echo
+    echo -ne "  ${B_YELLOW}$(t "Restartovat Snowflake proxy? Asi na minutu přestane pomáhat. (a/n)" \
+                               "Restart the Snowflake proxy? It stops helping for about a minute. (y/n)")${B_RESET} "
+    local ans; ans=$(read_key); echo
+    if [[ "$ans" == [aAyY] ]]; then
+        echo -e "  ${B_YELLOW}$(t "Restartuji… (může trvat až 30 s)" "Restarting… (can take up to 30 s)")${B_RESET}"
+        if systemctl --user restart "$SFT_UNIT"; then
+            echo -e "  ${B_GREEN}$(t "Hotovo. NAT se zjistí během pár minut." "Done. NAT will be detected within a few minutes.")${B_RESET}"
+            sleep 2
+        else
+            echo -e "  ${B_RED}$(t "Restart se nepovedl. Zkus diagnostiku (T)." "Restart failed. Try the diagnostics (T).")${B_RESET}"
+            pause
+        fi
+    fi
+    tput civis 2>/dev/null
+}
+
+stop_all() {
+    tput cnorm 2>/dev/null
+    echo
+    echo -ne "  ${B_YELLOW}$(t "Vypnout Snowflake úplně? Přestane pomáhat, dokud ho znovu nespustíš. (a/n)" \
+                               "Turn Snowflake off completely? It stops helping until you start it again. (y/n)")${B_RESET} "
+    local ans; ans=$(read_key); echo
+    if [[ "$ans" == [aAyY] ]]; then
+        systemctl --user stop "$SFT_UNIT" 2>/dev/null
+        # úplně = i ikona v liště / completely = the tray icon too
+        pkill -u "$(id -u)" -f "$SFT_BIN_DIR/snowflake-tray" 2>/dev/null
+        echo -e "  ${B_GREEN}$(t "Snowflake je vypnutý, ikona v liště taky." "Snowflake is off, and so is the tray icon.")${B_RESET}"
+        if [ "$(systemctl --user is-enabled "$SFT_UNIT" 2>/dev/null)" = enabled ]; then
+            echo -e "  ${B_DIM}$(t "Po restartu počítače se zase sám spustí. Dřív ho zapneš otevřením dashboardu." \
+                                   "It starts again after a reboot. To start it sooner, open the dashboard.")${B_RESET}"
+        else
+            echo -e "  ${B_DIM}$(t "Znovu ho zapneš otevřením dashboardu." "Open the dashboard to turn it on again.")${B_RESET}"
+        fi
+        sleep 3
+        quit
+    fi
+    tput civis 2>/dev/null
+}
+
+diagnostics() {
+    tput cnorm 2>/dev/null
+    clear
+    "$SELF_DIR/snowflake-diagnose"
+    tput civis 2>/dev/null
+}
+
+# ── Společné pro nastavení / settings helpers ────────────────────────────
+lang_str() {
+    case "$UI_LANG" in cs) echo "čeština" ;; en) echo "English" ;; *) echo "$(t "podle systému" "same as the system") ($(sft_system_lang))" ;; esac
+}
+yesno_str() { if [ "$1" = yes ]; then t "ano" "yes"; else t "ne" "no"; fi; }
+
+topics_str() {
+    local tp out="" n=0
+    for tp in $NTFY_TOPICS; do out="$out $(sft_mask "$tp")"; n=$((n + 1)); done
+    if [ "$n" -eq 0 ]; then t "žádný" "none"; else printf '%s:%s' "$n" "$out"; fi
+}
+
+save_all() {
+    if sft_save_config; then
+        sft_apply_notify_interval
+        return 0
+    fi
+    ui_error "$(t "Nastavení se nepodařilo uložit:" "Could not save settings:") $SFT_CONFIG"
+    return 1
+}
+
+
+# popis ↔ hodnota pro rozbalovací seznamy
+opt_label() { local v=$1 o; shift; for o in "$@"; do [ "${o%%|*}" = "$v" ] && { printf '%s' "${o#*|}"; return; }; done; printf '%s' "$v"; }
+opt_value() { local l=$1 o; shift; for o in "$@"; do [ "${o#*|}" = "$l" ] && { printf '%s' "${o%%|*}"; return; }; done; }
+opt_labels() { local o; for o in "$@"; do printf '%s\n' "${o#*|}"; done; }
+
+add_topic() { # $1 nový kanál; návratový kód 1 = neplatný
+    sft_valid_topic "$1" || return 1
+    [[ " $NTFY_TOPICS " == *" $1 "* ]] || NTFY_TOPICS=$(echo "$NTFY_TOPICS $1" | sed 's/^ //')
+    save_all
+}
+
+topics_reveal_text() {
+    local tp out=""
+    for tp in $NTFY_TOPICS; do out+="• $tp"$'\n'; done
+    printf '%s' "${out:-$(t "(žádný kanál)" "(no channel)")}"
+}
+
+
+# ── Nastavení / settings ─────────────────────────────────────────────────
+# zarovnání podle počtu znaků (printf počítá bajty a čeština by se posunula)
+pad() { printf '%s%*s' "$1" $(( $2 - ${#1} > 0 ? $2 - ${#1} : 0 )) ''; }
+
+# Hlavička podstránky nastavení s cestou, kde zrovna jsi: Dashboard › Nastavení › …
+settings_header() {
+    local main crumb
+    main=$(t "Nastavení" "Settings")
+    crumb="Dashboard › $main"
+    [ "$1" != "$main" ] && crumb="$crumb › $1"
+    clear
+    echo -e "  ${B_DIM}📍 ${crumb}${B_RESET}"
+    echo -e "${B_PURPLE}╔════════════════════════════════════════════════╗${B_RESET}"
+    echo -e "${B_PURPLE}║  ${B_PINK}⚙️  ${B_BOLD}$(pad "$1" 42)${B_RESET}${B_PURPLE}║${B_RESET}"
+    echo -e "${B_PURPLE}╚════════════════════════════════════════════════╝${B_RESET}"
+    echo
+}
+opt() { echo -e "  ${B_PINK}[$1]${B_RESET} $(printf '%-30s' "$2") ${B_CYAN}$3${B_RESET}"; }
+back_hint() { echo -e "\n  ${B_PINK}[Esc]${B_RESET} $(t "zpět" "back")"; }
+ask() { echo -ne "\n  $1 "; }
+
+# Nabídka možností v terminálu. $1 = současná hodnota, další = "hodnota|popis".
+# Vybranou hodnotu uloží do CHOICE (prázdné = beze změny).
+choose() {
+    local def=$1; shift
+    local i=1 item vals=()
+    CHOICE=""
+    for item in "$@"; do
+        vals+=("${item%%|*}")
+        opt "$i" "${item#*|}" "$([ "${item%%|*}" = "$def" ] && echo "◀ $(t "teď" "now")")"
+        i=$((i + 1))
+    done
+    back_hint
+    ask "$(t "Vyber číslo:" "Pick a number:")"
+    local k; k=$(read_key)
+    if [[ "$k" =~ ^[1-9]$ ]] && [ "$k" -le "${#vals[@]}" ]; then CHOICE=${vals[$((k - 1))]}; fi
+}
+
+term_settings() {
+    tput cnorm 2>/dev/null
+    while true; do
+        settings_header "$(t "Nastavení" "Settings")"
+        opt 1 "$(t "Obnovování dashboardu" "Dashboard refresh")" "$(sft_human_secs "$REFRESH")"
+        opt 2 "$(t "Oznámení do mobilu (ntfy)" "Phone notifications (ntfy)")" "$(yesno_str "$NTFY_ENABLED")"
+        opt 3 "$(t "Jak často posílat souhrn" "How often to send summary")" "$(sft_human_mins "$NTFY_INTERVAL_MIN")"
+        opt 4 "$(t "Kanály ntfy" "ntfy channels")" "$(topics_str)"
+        opt 5 "$(t "Server ntfy" "ntfy server")" "$NTFY_SERVER"
+        opt 6 "$(t "Přístupový token" "Access token")" "$([ -n "$NTFY_TOKEN" ] && sft_mask "$NTFY_TOKEN" || t "žádný" "none")"
+        opt 7 "$(t "Upozornit do mobilu, když proxy neběží" "Phone alert when proxy is down")" "$(yesno_str "$NTFY_ALERT_DOWN")"
+        opt 8 "$(t "Poslat zkušební oznámení" "Send a test notification")" ""
+        opt 9 "Jazyk / Language" "$(lang_str)"
+        back_hint
+        ask "$(t "Vyber číslo:" "Pick a number:")"
+        case "$(read_key)" in
+            1) settings_header "$(t "Obnovování dashboardu" "Dashboard refresh")"
+               choose "$REFRESH" "${REFRESH_OPTS[@]}"; [ -n "$CHOICE" ] && { REFRESH=$CHOICE; save_all; } ;;
+            2) if [ "$NTFY_ENABLED" = yes ]; then NTFY_ENABLED=no; else NTFY_ENABLED=yes; fi; save_all
+               [ "$NTFY_ENABLED" = yes ] && [ -z "$NTFY_TOPICS" ] && {
+                   echo -e "\n\n  ${B_YELLOW}$(t "Zatím nemáš žádný kanál, přidej ho v bodě 4." "You have no channel yet, add one in item 4.")${B_RESET}"; sleep 2; } ;;
+            3) settings_header "$(t "Jak často posílat souhrn" "How often to send the summary")"
+               choose "$NTFY_INTERVAL_MIN" "${INTERVAL_OPTS[@]}"; [ -n "$CHOICE" ] && { NTFY_INTERVAL_MIN=$CHOICE; save_all; } ;;
+            4) term_topics ;;
+            5) term_server ;;
+            6) term_token ;;
+            7) if [ "$NTFY_ALERT_DOWN" = yes ]; then NTFY_ALERT_DOWN=no; else NTFY_ALERT_DOWN=yes; fi; save_all ;;
+            8) echo; echo; "$SELF_DIR/snowflake-notify" --test; pause ;;
+            9) settings_header "Jazyk / Language"
+               choose "$UI_LANG" "cs|čeština" "en|English" "auto|$(t "podle systému" "same as the system") ($(sft_system_lang))"
+               if [ -n "$CHOICE" ]; then UI_LANG=$CHOICE; save_all; sft_apply_lang; build_texts; fi ;;
+            ESC|q|Q) break ;;
+        esac
+    done
+    tput civis 2>/dev/null
+}
+
+term_topics() {
+    while true; do
+        settings_header "$(t "Kanály ntfy" "ntfy channels")"
+        echo -e "  ${B_DIM}$(t "Kanál je tajné jméno, přes které ti oznámení chodí do appky ntfy." \
+                               "A channel is a secret name your notifications arrive under in the ntfy app.")${B_RESET}"
+        echo -e "  ${B_DIM}$(t "Kdo ho zná, vidí tvoje oznámení. Proto je tu zamaskovaný." \
+                               "Anyone who knows it can read your notifications, so it is masked here.")${B_RESET}"
+        echo
+        local arr=($NTFY_TOPICS) i
+        if [ ${#arr[@]} -eq 0 ]; then
+            echo -e "  ${B_DIM}$(t "(zatím žádný kanál)" "(no channel yet)")${B_RESET}"
+        else
+            for i in "${!arr[@]}"; do opt "$((i + 1))" "$(t "smazat" "delete") $(sft_mask "${arr[$i]}")" ""; done
+        fi
+        echo
+        echo -e "  ${B_PINK}[A]${B_RESET} $(t "přidat kanál" "add a channel")"
+        echo -e "  ${B_PINK}[V]${B_RESET} $(t "zobrazit kanály celé" "show channels in full")"
+        back_hint
+        ask "$(t "Vyber:" "Pick:")"
+        local k; k=$(read_key); echo
+        case "$k" in
+            a|A)
+                echo -e "\n  $(t "Napiš název kanálu (písmena, číslice, _ a -, bez mezer) a Enter. Esc = zpět:" \
+                                 "Type the channel name (letters, digits, _ and -, no spaces) and Enter. Esc = back:")"
+                echo -ne "  > "
+                read_line || continue
+                if [ -z "$LINE" ]; then continue
+                elif add_topic "$LINE"; then
+                    echo -e "  ${B_GREEN}$(t "Přidáno. Vyzkoušej zkušební oznámení (bod 8)." "Added. Try a test notification (item 8).")${B_RESET}"; sleep 2
+                else
+                    echo -e "  ${B_RED}$(t "Tenhle název ntfy nepřijme." "ntfy will not accept this name.")${B_RESET}"; sleep 2
+                fi ;;
+            v|V)
+                echo -e "\n  ${B_YELLOW}${REVEAL_WARN//$'\n'/$'\n'  }${B_RESET}"
+                echo -ne "  ($(t "a/n" "y/n")) "
+                if [[ "$(read_key)" == [aAyY] ]]; then
+                    echo; echo; topics_reveal_text | sed 's/^/  /'; pause
+                fi ;;
+            [1-9])
+                if [ "$k" -le ${#arr[@]} ]; then
+                    echo -ne "  ${B_YELLOW}$(t "Smazat" "Delete") $(sft_mask "${arr[$((k - 1))]}")? ($(t "a/n" "y/n"))${B_RESET} "
+                    if [[ "$(read_key)" == [aAyY] ]]; then
+                        unset "arr[$((k - 1))]"; NTFY_TOPICS="${arr[*]}"; save_all
+                    fi
+                fi ;;
+            ESC|q|Q) return ;;
+        esac
+    done
+}
+
+term_server() {
+    settings_header "$(t "Server ntfy" "ntfy server")"
+    echo -e "  $(t "Teď:" "Now:") ${B_CYAN}$NTFY_SERVER${B_RESET}"
+    echo -e "  ${B_DIM}$(t "Vlastní server ntfy? Napiš jeho adresu a Enter. Esc = zpět beze změny." \
+                           "Own ntfy server? Type its address and Enter. Esc = back without change.")${B_RESET}"
+    echo -ne "\n  > "
+    read_line || return
+    local v=${LINE%/}
+    [ -z "$v" ] && return
+    if sft_valid_server "$v"; then NTFY_SERVER=$v; save_all
+    else echo -e "  ${B_RED}$(t "Tohle nevypadá jako adresa (musí začínat https://)." "That does not look like an address (must start with https://).")${B_RESET}"; sleep 2; fi
+}
+
+term_token() {
+    settings_header "$(t "Přístupový token" "Access token")"
+    echo -e "  ${B_DIM}$(t "Potřebuješ jen u vlastního serveru s přihlášením. U ntfy.sh ho nepotřebuješ." \
+                           "Only needed for your own server with login. Not needed for ntfy.sh.")${B_RESET}"
+    echo -e "  ${B_DIM}$(t "Napiš token a Enter (zobrazí se jen tečky). Esc = zpět beze změny. '-' = smazat token." \
+                           "Type the token and Enter (only dots are shown). Esc = back without change. '-' = delete token.")${B_RESET}"
+    echo -ne "\n  > "
+    read_line secret || return
+    if [ "$LINE" = "-" ]; then NTFY_TOKEN=""; save_all
+    elif [ -n "$LINE" ]; then
+        if [[ "$LINE" =~ ^[A-Za-z0-9_.-]{8,200}$ ]]; then NTFY_TOKEN=$LINE; save_all
+        else echo -e "  ${B_RED}$(t "Token obsahuje nepovolené znaky." "The token contains invalid characters.")${B_RESET}"; sleep 2; fi
+    fi
+}
+
+settings() {
+    term_settings
+    sft_load_config
+    build_texts
+}
+
+# ── Hlavní smyčka / main loop ────────────────────────────────────────────
+echo -e "  $(t "Načítám starší historii…" "Loading older history…")"
+sft_load_base "$BASE_FROM"
+
+if [[ "${1:-}" == "--once" ]]; then
+    render
+    exit 0
+fi
+
+# Otevření dashboardu = zapnutí: když Snowflake neběží (třeba po X), spustí ho,
+# a když má být ikona v liště a nesvítí, rozsvítí ji.
+ensure_running() {
+    local st
+    st=$(systemctl --user is-active "$SFT_UNIT" 2>/dev/null)
+    case "$st" in
+        active|activating|reloading) ;;
+        *)
+            echo -e "  ${B_PINK}$(t "Zapínám Snowflake…" "Turning Snowflake on…")${B_RESET}"
+            systemctl --user start --no-block "$SFT_UNIT" 2>/dev/null ;;
+    esac
+    if [ -f "$HOME/.config/autostart/snowflake-tray.desktop" ] && [ -x "$SFT_BIN_DIR/snowflake-tray" ] && \
+       ! pgrep -u "$(id -u)" -f "$SFT_BIN_DIR/snowflake-tray" >/dev/null 2>&1; then
+        setsid -f "$SFT_BIN_DIR/snowflake-tray" >/dev/null 2>&1 < /dev/null
+    fi
+}
+ensure_running
+
+sft_tty_quiet
+tput civis 2>/dev/null
+while true; do
+    render
+    while k=$(read_key "$REFRESH"); do
+        case "$k" in
+            p|P) restart_proxy; break ;;
+            n|N) settings; break ;;
+            t|T) diagnostics; break ;;
+            x|X) stop_all; break ;;
+            q|Q) quit ;;
+            UP|DOWN|PGUP|PGDN|HOME|END|OTHER) ;;   # šipky a podobné klávesy nic nedělají
+            *)   break ;;       # R, mezera nebo cokoliv jiného = načíst znovu
+        esac
+    done
+done

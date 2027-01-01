@@ -1,0 +1,102 @@
+#!/bin/bash
+# snowflake-notify — pošle souhrn Snowflake do mobilu přes ntfy
+#                    sends a Snowflake summary to your phone via ntfy
+#
+# Spouští ho časovač snowflake-notify.timer. Ručně:
+#   snowflake-notify          pošle souhrn (když jsou oznámení zapnutá)
+#   snowflake-notify --test   pošle zkušební oznámení a vypíše výsledek
+#
+# Kanály (topicy) a token se nikdy nevypisují celé ani nejdou do logu.
+# Adresa a token jdou do curl přes dočasný konfigurační vstup, ne jako
+# parametry příkazu, takže je nevidí jiné programy ve výpisu procesů.
+
+for _lib in "$(dirname "$(readlink -f "$0")")/../lib/snowflake-common.sh" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/snowflake-proxy-tools/lib/snowflake-common.sh"; do
+    [ -f "$_lib" ] && { . "$_lib"; break; }
+done
+[ -n "${SFT_NAME:-}" ] || { echo "missing snowflake-common.sh" >&2; exit 1; }
+
+sft_load_config
+MODE=${1:-}
+
+# Konfigurace pro curl (adresa, hlavičky, token). $1 topic, $2 titulek, $3 tagy, $4 priorita
+curl_config() {
+    printf 'url = "%s/%s"\n' "$NTFY_SERVER" "$1"
+    printf 'header = "Title: %s"\n' "$2"
+    printf 'header = "Tags: %s"\n' "$3"
+    printf 'header = "Priority: %s"\n' "$4"
+    [ -n "$NTFY_TOKEN" ] && printf 'header = "Authorization: Bearer %s"\n' "$NTFY_TOKEN"
+    return 0
+}
+
+# Pošle zprávu do všech kanálů. $1 titulek, $2 tagy, $3 priorita, $4 text
+send_all() {
+    local title=$1 tags=$2 prio=$3 body=$4 ok=0 n=0 tp err
+    for tp in $NTFY_TOPICS; do
+        n=$((n + 1))
+        if err=$(printf '%s' "$body" | curl -sS --fail --max-time 20 --connect-timeout 10 \
+                    --retry 2 --retry-delay 5 -o /dev/null \
+                    -K <(curl_config "$tp" "$title" "$tags" "$prio") --data-binary @- 2>&1); then
+            ok=$((ok + 1))
+            [ "$MODE" = --test ] && echo "  ✔ $(sft_mask "$tp")"
+        else
+            # chybová hláška bez názvu kanálu
+            echo "  ✘ $(sft_mask "$tp"): ${err//$tp/***}" >&2
+        fi
+    done
+    echo "$(t "odesláno do" "sent to") $ok/$n $(t "kanálů" "channels")"
+    [ "$ok" -gt 0 ]
+}
+
+if ! command -v curl >/dev/null 2>&1; then
+    echo "$(t "Chybí program curl, bez něj oznámení nepošlu." "curl is missing, cannot send notifications.")" >&2
+    exit 0
+fi
+
+if [ -z "$NTFY_TOPICS" ]; then
+    echo "$(t "Žádný kanál ntfy, nemám kam posílat. Přidej ho v dashboardu (N → 4)." \
+              "No ntfy channel to send to. Add one in the dashboard (N → 4).")"
+    [ "$MODE" = --test ] && exit 1
+    exit 0
+fi
+
+if [ "$MODE" = --test ]; then
+    echo "$(t "Posílám zkušební oznámení na" "Sending a test notification to") $NTFY_SERVER …"
+    send_all "🌨️ Snowflake test" "snowflake,white_check_mark" "default" \
+        "$(t "Funguje to! Oznámení ze Snowflake Proxy Tools dorazí sem." \
+             "It works! Snowflake Proxy Tools notifications will arrive here.") ($(hostname))"
+    exit $?
+fi
+
+if [ "$NTFY_ENABLED" != yes ]; then
+    echo "$(t "Oznámení jsou vypnutá." "Notifications are off.")"
+    exit 0
+fi
+
+status=$(systemctl --user is-active "$SFT_UNIT" 2>/dev/null)
+if [ "$status" != active ]; then
+    if [ "$NTFY_ALERT_DOWN" = yes ]; then
+        send_all "⚠️ Snowflake $(t "neběží" "is down")" "warning,snowflake" "high" \
+            "$(t "Snowflake proxy na počítači" "The Snowflake proxy on") $(hostname) $(t "neběží (stav:" "is not running (state:") ${status:-?}).
+$(t "Otevři dashboard a zmáčkni P, nebo restartuj počítač." "Open the dashboard and press P, or restart the computer.")"
+    fi
+    exit 0
+fi
+
+declare -A S=()
+while IFS=$'\t' read -r key val; do
+    [[ "$key" == ev ]] || S[$key]=$val
+done < <(sft_stats "")
+
+conn=$(t "spojení" "connections")
+MESSAGE="1h:      ${S[h1]:-0} $conn
+6h:      ${S[h6]:-0} $conn
+$(t "Dnes:   " "Today:  ")  ${S[dc]:-0} $conn
+         ↓ ${S[dd]:-0} MB    ↑ ${S[du]:-0} MB
+$(t "Týden:  " "Week:   ")  ${S[wk]:-0} $conn
+$(t "Celkem: " "Total:  ")  ${S[tc]:-0} $conn
+NAT:     ${S[nat]:-?}"
+
+send_all "🌨️ Snowflake $(t "souhrn" "summary")" "snowflake,sparkles" "default" "$MESSAGE"
+# Neúspěch jen zapíšeme do logu, časovač to zkusí příště znovu.
+exit 0

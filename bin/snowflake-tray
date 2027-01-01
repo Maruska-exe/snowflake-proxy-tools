@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# snowflake-tray — ikona Snowflake v liště u hodin / tray icon next to the clock
+#
+# Kliknutím na ikonu se otevře nabídka:
+#   Otevřít dashboard · Diagnostika · Restartovat / Zastavit / Spustit proxy
+#   · Skrýt ikonu · Vypnout Snowflake úplně (proxy i ikonu)
+# Ikona ukazuje stav: fialová = běží, varování = neběží.
+#
+# Potřebuje Python 3 s PyGObject a knihovnu AppIndicator (Ayatana nebo starší).
+#   Linux Mint / Ubuntu / Debian: gir1.2-ayatanaappindicator3-0.1
+#   Fedora: libappindicator-gtk3
+#   snowflake-tray --check   jen ověří, jestli to na tomhle počítači půjde
+
+import os
+import shlex
+import subprocess
+import sys
+
+APP = "snowflake-proxy-tools"
+UNIT = "snowflake-proxy"
+HOME = os.path.expanduser("~")
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local/share")), APP)
+APPS = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local/share")), "applications")
+BIN = os.path.join(HOME, ".local/bin")
+ICON_DIR = os.path.join(DATA, "icons")
+ICON = "snowflake-dashboard"
+
+def ui_lang():
+    """Jazyk z nastavení (UI_LANG=cs/en), jinak podle systému."""
+    cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), APP, "config")
+    try:
+        with open(cfg, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("UI_LANG="):
+                    v = line.split("=", 1)[1].strip().strip('"')
+                    if v in ("cs", "en"):
+                        return v
+    except OSError:
+        pass
+    sys_lang = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return "cs" if sys_lang.startswith("cs") else "en"
+
+
+CS = ui_lang() == "cs"
+
+
+def t(cs, en):
+    return cs if CS else en
+
+
+def load_indicator():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    for name in ("AyatanaAppIndicator3", "AppIndicator3"):
+        try:
+            gi.require_version(name, "0.1")
+            mod = __import__("gi.repository", fromlist=[name])
+            return getattr(mod, name)
+        except (ValueError, ImportError, AttributeError):
+            continue
+    raise ImportError("AppIndicator")
+
+
+def run(*cmd):
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+def proxy_state():
+    return run("systemctl", "--user", "is-active", UNIT).stdout.strip()
+
+
+def proxy_active():
+    return proxy_state() == "active"
+
+
+# Nabídka v liště neumí barevné písmo (KDE i další lišty ji kreslí samy),
+# proto barvu nese barevné kolečko na začátku.
+STATES = {
+    "active":       ("🟣", t("Snowflake běží", "Snowflake is running")),
+    "activating":   ("🟡", t("Snowflake se spouští…", "Snowflake is starting…")),
+    "reloading":    ("🟡", t("Snowflake se spouští…", "Snowflake is starting…")),
+    "deactivating": ("🟡", t("Snowflake se zastavuje…", "Snowflake is stopping…")),
+    "failed":       ("🔴", t("Snowflake spadl, zkus Diagnostiku", "Snowflake crashed, try Diagnostics")),
+    "inactive":     ("⚪", t("Snowflake je zastavený", "Snowflake is stopped")),
+}
+
+
+def notify(text):
+    try:
+        subprocess.Popen(["notify-send", "-i", os.path.join(ICON_DIR, ICON + ".svg"), "Snowflake", text])
+    except OSError:
+        pass
+
+
+def launcher_exec():
+    """Příkaz ze spouštěče dashboardu (stejný terminál, jaký vybral instalátor)."""
+    path = os.path.join(APPS, "snowflake-dashboard.desktop")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("Exec="):
+                    return shlex.split(line[5:].strip())
+    except OSError:
+        pass
+    return None
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--check":
+        try:
+            load_indicator()
+            print(t("ikona v liště půjde", "tray icon will work"))
+            return 0
+        except Exception as e:  # noqa: BLE001
+            print(t("ikona v liště nepůjde:", "tray icon will not work:"), e)
+            return 1
+
+    ind_mod = load_indicator()
+    from gi.repository import GLib, Gtk
+
+    ind = ind_mod.Indicator.new(APP, ICON, ind_mod.IndicatorCategory.APPLICATION_STATUS)
+    ind.set_icon_theme_path(ICON_DIR)
+    ind.set_status(ind_mod.IndicatorStatus.ACTIVE)
+    ind.set_title("Snowflake")
+
+    menu = Gtk.Menu()
+    state_item = Gtk.MenuItem(label="…")
+    state_item.set_sensitive(False)
+
+    def open_dashboard(_w=None):
+        cmd = launcher_exec() or ["x-terminal-emulator", "-e", os.path.join(BIN, "snowflake-dashboard")]
+        subprocess.Popen(cmd, start_new_session=True)
+
+    def diagnostics(_w=None):
+        # stejné okno terminálu jako dashboard, jen s diagnostikou
+        cmd = launcher_exec()
+        dash = os.path.join(BIN, "snowflake-dashboard")
+        diag = os.path.join(BIN, "snowflake-diagnose")
+        if cmd and dash in cmd:
+            cmd = [diag if c == dash else c for c in cmd]
+        else:
+            cmd = ["x-terminal-emulator", "-e", diag]
+        subprocess.Popen(cmd, start_new_session=True)
+
+    def restart(_w=None):
+        notify(t("Restartuji Snowflake…", "Restarting Snowflake…"))
+        subprocess.Popen(["systemctl", "--user", "restart", UNIT])
+        GLib.timeout_add_seconds(5, refresh)
+
+    def toggle(_w=None):
+        if proxy_active():
+            run("systemctl", "--user", "stop", UNIT)
+            notify(t("Snowflake zastaven. Dokud ho nespustíš, nikomu nepomáhá.",
+                     "Snowflake stopped. It helps nobody until you start it again."))
+        else:
+            subprocess.Popen(["systemctl", "--user", "start", UNIT])
+            notify(t("Spouštím Snowflake…", "Starting Snowflake…"))
+        GLib.timeout_add_seconds(3, refresh)
+
+    def hide(_w=None):
+        Gtk.main_quit()
+
+    def kill_all(_w=None):
+        run("systemctl", "--user", "stop", UNIT)
+        again = run("systemctl", "--user", "is-enabled", UNIT).stdout.strip() == "enabled"
+        notify(t("Snowflake je úplně vypnutý." + (" Po restartu počítače se zase sám spustí." if again else ""),
+                 "Snowflake is completely off." + (" It starts again after a reboot." if again else "")))
+        Gtk.main_quit()
+
+    def add(label, cb):
+        item = Gtk.MenuItem(label=label)
+        item.connect("activate", cb)
+        menu.append(item)
+        return item
+
+    menu.append(state_item)
+    menu.append(Gtk.SeparatorMenuItem())
+    add(t("Otevřít dashboard", "Open dashboard"), open_dashboard)
+    add(t("Diagnostika spojení", "Connection diagnostics"), diagnostics)
+    menu.append(Gtk.SeparatorMenuItem())
+    add(t("Restartovat proxy", "Restart proxy"), restart)
+    toggle_item = add("…", toggle)
+    menu.append(Gtk.SeparatorMenuItem())
+    add(t("Skrýt ikonu (proxy běží dál)", "Hide icon (proxy keeps running)"), hide)
+    add(t("Vypnout Snowflake úplně (proxy i ikonu)", "Turn Snowflake off completely (proxy and icon)"), kill_all)
+    menu.show_all()
+    ind.set_menu(menu)
+
+    def refresh():
+        state = proxy_state()
+        dot, text = STATES.get(state, ("⚪", t("Snowflake: neznámý stav", "Snowflake: unknown state") + f" ({state})"))
+        state_item.set_label(f"{dot}  {text}")
+        if state == "active":
+            toggle_item.set_label(t("Zastavit proxy", "Stop proxy"))
+            ind.set_icon_full(ICON, text)
+        else:
+            toggle_item.set_label(t("Spustit proxy", "Start proxy"))
+            ind.set_icon_full(ICON if state in ("activating", "reloading") else "dialog-warning", text)
+        return False
+
+    def tick():
+        refresh()
+        return True
+
+    refresh()
+    GLib.timeout_add_seconds(30, tick)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

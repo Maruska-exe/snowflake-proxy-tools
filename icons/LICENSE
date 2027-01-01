@@ -1,0 +1,11 @@
+snowflake-dashboard.svg
+
+Upravená ikona "weather-snow-night" z KDE Breeze Icons (přebarvený měsíc do fialova).
+Modified "weather-snow-night" icon from KDE Breeze Icons (moon recoloured purple).
+
+Původní dílo / original work: KDE Breeze Icons, https://invent.kde.org/frameworks/breeze-icons
+Licence / license: GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later)
+https://www.gnu.org/licenses/lgpl-3.0.html
+
+Změny / changes: barvy měsíce #b0b8b8 → #d9b8ff, #909c9c → #a46ee8,
+kráterů #6f8181 → #7b4fc4, #334545 → #4a2a85. SVG je zároveň zdrojový kód ikony.

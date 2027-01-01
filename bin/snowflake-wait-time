@@ -1,0 +1,20 @@
+#!/bin/sh
+# snowflake-wait-time — počká na správný čas z internetu / waits for correct time
+#
+# Před startem Snowflake počká (nejvýš 5 minut), až si počítač natáhne
+# správný čas z internetu (NTP). Staré počítače s vybitou baterií CMOS
+# se po zapnutí probouzí se špatnými hodinami a Snowflake by jinak
+# nastartoval se špatným časem (divný uptime, NAT "unknown").
+# Když se čas do 5 minut nesynchronizuje, Snowflake stejně spustí.
+i=0
+while [ "$i" -lt 60 ]; do
+    if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
+        echo "čas je synchronizovaný / time is synchronized: $(date "+%Y-%m-%d %H:%M:%S")"
+        exit 0
+    fi
+    [ "$i" -eq 0 ] && echo "čekám na správný čas z internetu… / waiting for the correct time from the internet…"
+    i=$((i + 1))
+    sleep 5
+done
+echo "čas se do 5 minut nesynchronizoval, startuji Snowflake i tak / time not synchronized within 5 minutes, starting Snowflake anyway"
+exit 0

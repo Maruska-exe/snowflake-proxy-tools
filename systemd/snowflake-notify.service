@@ -1,0 +1,7 @@
+# Snowflake Proxy Tools — souhrn do mobilu přes ntfy / summary to your phone via ntfy
+[Unit]
+Description=Snowflake summary via ntfy
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/snowflake-notify
