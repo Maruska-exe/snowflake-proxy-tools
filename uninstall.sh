@@ -49,6 +49,7 @@ LINGER_BY_US=no
 
 # služby / services
 systemctl --user disable --now snowflake-notify.timer >/dev/null 2>&1
+systemctl --user disable --now snowflake-listen.service >/dev/null 2>&1
 systemctl --user disable --now snowflake-proxy.service >/dev/null 2>&1
 command -v podman >/dev/null 2>&1 && podman rm -f snowflake-proxy >/dev/null 2>&1
 log "odinstalace: služby zastaveny"
@@ -56,12 +57,13 @@ log "odinstalace: služby zastaveny"
 rm -f "$SFT_UNIT_DIR/snowflake-proxy.service" \
       "$SFT_UNIT_DIR/snowflake-notify.service" \
       "$SFT_UNIT_DIR/snowflake-notify.timer" \
+      "$SFT_UNIT_DIR/snowflake-listen.service" \
       "$SFT_UNIT_DIR/snowflake-notify.timer.d/10-interval.conf"
 rmdir "$SFT_UNIT_DIR/snowflake-notify.timer.d" 2>/dev/null
 systemctl --user daemon-reload
 
 pkill -f "$SFT_BIN_DIR/snowflake-tray" 2>/dev/null
-rm -f "$SFT_BIN_DIR/snowflake-dashboard" "$SFT_BIN_DIR/snowflake-notify" "$SFT_BIN_DIR/snowflake-wait-time" \
+rm -f "$SFT_BIN_DIR/snowflake-dashboard" "$SFT_BIN_DIR/snowflake-notify" "$SFT_BIN_DIR/snowflake-listen" "$SFT_BIN_DIR/snowflake-wait-time" \
       "$SFT_BIN_DIR/snowflake-diagnose" "$SFT_BIN_DIR/snowflake-tray"
 
 # spouštěče jen, když jsou naše (mají značku X-SnowflakeProxyTools)

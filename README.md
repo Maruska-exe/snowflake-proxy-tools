@@ -70,6 +70,17 @@ Všechno se instaluje **jen do tvé domovské složky**. Nic do systému a **bez
 4. V nastavení dej **`2`**, aby byla oznámení zapnutá, a **`8`** pro zkušební oznámení.
    Do mobilu by ti mělo přijít „Funguje to!“.
 
+### „Chci souhrn hned, nechci čekat“
+
+V appce **ntfy** otevři svůj kanál a **pošli prázdnou zprávu**: nic nepiš a klikni na
+tlačítko **odeslat** (šipka). ntfy z ní udělá zprávu „triggered“ a Snowflake do minuty
+pošle souhrn. Stejně funguje, když napíšeš **`souhrn`**, **`stav`** nebo **`status`**.
+
+- Povel funguje nejvýš jednou za minutu, častější se přeskočí.
+- Z obsahu zprávy se nikdy nic nespouští. Jediné, co povel umí, je poslat souhrn.
+- Kdo zná název kanálu, může si tak souhrn vyžádat taky. Proto je kanál tajný.
+- Poslouchá to jen, když jsou oznámení zapnutá (`N` → `2`).
+
 ### „Oznámení mi nechodí“
 
 - Zkus v dashboardu **`N` → `8`** (zkušební oznámení). Ukáže, jestli se odeslání povedlo.
@@ -165,9 +176,9 @@ a nahradí. Kanál ntfy ze souboru `~/.snowflake-ntfy-topic` převezme.
 
 | Co | Kde |
 |---|---|
-| příkazy `snowflake-dashboard`, `snowflake-notify`, `snowflake-wait-time`, `snowflake-diagnose`, `snowflake-tray` | `~/.local/bin/` |
+| příkazy `snowflake-dashboard`, `snowflake-notify`, `snowflake-listen`, `snowflake-wait-time`, `snowflake-diagnose`, `snowflake-tray` | `~/.local/bin/` |
 | ikona u hodin po přihlášení | `~/.config/autostart/snowflake-tray.desktop` |
-| služby `snowflake-proxy.service`, `snowflake-notify.service` + `.timer` | `~/.config/systemd/user/` |
+| služby `snowflake-proxy.service`, `snowflake-notify.service` + `.timer`, `snowflake-listen.service` (souhrn na povel) | `~/.config/systemd/user/` |
 | nastavení (**tajné**, čte ho jen vlastník) | `~/.config/snowflake-proxy-tools/config` |
 | knihovna, ikona, odinstalátor, záznam instalace, diagnostiky, zálohy | `~/.local/share/snowflake-proxy-tools/` |
 | spouštěče v menu | `~/.local/share/applications/` |

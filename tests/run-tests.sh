@@ -83,6 +83,12 @@ for a in "$@"; do
   [ "$prev" = -K ] && sed 's/^/curl-config /' "$a" >> "$CALLS"
   prev=$a
 done
+# -N = poslouchání proudu zpráv: vypíše $FAKE_STREAM a skončí (jako spadlé spojení)
+if [[ " $* " == *" -N "* ]]; then
+  [ -n "${FAKE_STREAM:-}" ] && cat "$FAKE_STREAM"
+  [ -n "${FAKE_CURL_ERR:-}" ] && echo "$FAKE_CURL_ERR" >&2
+  exit "${FAKE_CURL_RC:-0}"
+fi
 echo "curl-data $(cat)" >> "$CALLS"
 [[ " $* " == *" -w "* ]] && [ "${FAKE_CURL_RC:-0}" = 0 ] && printf '200 0.123456'
 exit "${FAKE_CURL_RC:-0}"
@@ -189,7 +195,9 @@ check "kanál uložen a oznámení zapnutá" bash -c "grep -q 'NTFY_TOPICS=\"taj
 check "zapnuto spouštění po startu" has_call "systemctl --user enable snowflake-proxy.service"
 check "zapnut linger" has_call "loginctl enable-linger tester"
 check "zapnut časovač oznámení" has_call "systemctl --user enable --now snowflake-notify.timer"
+check "zapnut posluchač povelů" bash -c "grep -qF 'systemctl --user enable snowflake-listen.service' '$CALLS' && test -f '$HOME/.config/systemd/user/snowflake-listen.service' && test -x '$I/bin/snowflake-listen'"
 check "interval oznámení 30 min" grep -q "OnUnitActiveSec=30min" "$HOME/.config/systemd/user/snowflake-notify.timer.d/10-interval.conf"
+check "časovač má pojistku po (re)startu (OnActiveSec)" grep -q "^OnActiveSec=5min" "$HOME/.config/systemd/user/snowflake-notify.timer"
 check "zkušební oznámení: adresa s kanálem v konfiguraci curl" has_call 'curl-config url = "https://ntfy.sh/tajny_kanal_123"'
 check "kanál NENÍ v parametrech curl" bash -c "! grep '^curl-argv' '$CALLS' | grep -q tajny_kanal_123"
 check "Snowflake spuštěn" has_call "systemctl --user restart snowflake-proxy.service"
@@ -281,6 +289,41 @@ check "vypnutá oznámení: nic se neposílá" no_call "curl"
 : > "$CALLS"; FAKE_CURL_RC=7 bash "$REPO/bin/snowflake-notify" --test > "$T/out" 2>&1; rc=$?
 check "zkušební oznámení při chybě sítě vrátí chybu" test "$rc" -ne 0
 check "chybová hláška bez názvu kanálu" bash -c "! grep -qE 'kanal_a|kanal_b' '$T/out'"
+
+section "T13 souhrn na povel (triggered)"
+newenv t13
+mkdir -p "$HOME/.config/snowflake-proxy-tools"
+printf 'NTFY_ENABLED=yes\nNTFY_TOPICS="kanal_a kanal_b"\nNTFY_TOKEN="tk_tajny_token_99"\n' > "$HOME/.config/snowflake-proxy-tools/config"
+export FAKE_STREAM="$T/stream"
+cat > "$FAKE_STREAM" <<'JSON'
+{"id":"a1","time":1,"event":"open","topic":"kanal_a,kanal_b"}
+{"id":"a2","time":2,"event":"keepalive","topic":"kanal_a,kanal_b"}
+{"id":"a3","time":3,"event":"message","topic":"kanal_a","title":"Snowflake souhrn","message":"1h: 5 spojení"}
+{"id":"a4","time":4,"event":"message","topic":"kanal_a","message":"triggered"}
+{"id":"a5","time":5,"event":"message","topic":"kanal_b","message":"triggered"}
+{"id":"a6","time":6,"event":"message","topic":"kanal_a","message":"$(touch /tmp/sft-pwned-listen)"}
+{"id":"a7","time":7,"event":"message","topic":"kanal_a","message":"triggered a něco"}
+JSON
+SFT_LISTEN_GAP=60 bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1; rc=$?
+check "na „triggered“ pošle souhrn (přes službu)" has_call "systemctl --user start --no-block snowflake-notify.service"
+check "druhý povel do minuty přeskočen" bash -c "[ \$(grep -c 'start --no-block snowflake-notify' '$CALLS') -eq 1 ]"
+check "vlastní souhrn ani jiný text povel nejsou" grep -q "přeskakuji" "$T/out"
+check "obsah zprávy se nespustil" test ! -e /tmp/sft-pwned-listen
+check "po konci spojení skončí s chybou (systemd ho spustí znovu)" test "$rc" -eq 1
+check "oba kanály v adrese, v konfiguraci curl" has_call 'curl-config url = "https://ntfy.sh/kanal_a,kanal_b/json"'
+check "kanály ani token nejsou v parametrech curl" bash -c "! grep '^curl-argv' '$CALLS' | grep -qE 'kanal_|tk_tajny'"
+: > "$CALLS"
+printf '{"event":"message","message":"Souhrn"}\n' > "$FAKE_STREAM"
+SFT_LISTEN_GAP=0 bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1
+check "povel „souhrn“ napsaný velkým písmenem taky funguje" has_call "start --no-block snowflake-notify"
+: > "$CALLS"
+FAKE_CURL_ERR="curl: (6) Could not resolve host for kanal_a and tk_tajny_token_99" FAKE_CURL_RC=6 \
+    bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1
+check "chybová hláška curl bez kanálu a tokenu" bash -c "grep -q 'Could not resolve' '$T/out' && ! grep -qE 'kanal_a|tk_tajny' '$T/out'"
+sed -i 's/NTFY_ENABLED=yes/NTFY_ENABLED=no/' "$HOME/.config/snowflake-proxy-tools/config"
+: > "$CALLS"; bash "$REPO/bin/snowflake-listen" > "$T/out" 2>&1; rc=$?
+check "vypnutá oznámení: neposlouchá a skončí bez chyby" bash -c "[ $rc -eq 0 ] && ! grep -q curl '$CALLS'"
+unset FAKE_STREAM
 
 # ── T7: dashboard a nastavení / dashboard and settings ───────────────────
 section "T7 dashboard a nastavení"

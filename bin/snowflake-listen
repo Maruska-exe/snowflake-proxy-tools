@@ -1,0 +1,70 @@
+#!/bin/bash
+# snowflake-listen — poslouchá kanály ntfy a na povel hned pošle souhrn
+#                    listens to your ntfy channels and sends a summary on request
+#
+# Povel je zpráva „triggered“ (pošle ji tlačítko v aplikaci ntfy, když odešleš
+# prázdnou zprávu), nebo napsané „souhrn“, „stav“, „status“, „summary“.
+# The command is the message "triggered" (the ntfy app's empty publish),
+# or typed "souhrn", "stav", "status", "summary".
+#
+# Bezpečnost: z obsahu zprávy se nikdy nic nespouští. Na povel se jen spustí
+# služba snowflake-notify (ta samá, kterou pouští časovač), nejvýš jednou za minutu.
+# Kanály a token jdou do curl přes dočasný konfigurační vstup, ne jako parametry.
+#
+# Spouští ho služba snowflake-listen.service. Když se spojení přeruší, skončí
+# s chybou a systemd ho za 30 s spustí znovu.
+
+for _lib in "$(dirname "$(readlink -f "$0")")/../lib/snowflake-common.sh" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/snowflake-proxy-tools/lib/snowflake-common.sh"; do
+    [ -f "$_lib" ] && { . "$_lib"; break; }
+done
+[ -n "${SFT_NAME:-}" ] || { echo "missing snowflake-common.sh" >&2; exit 1; }
+
+sft_load_config
+MIN_GAP=${SFT_LISTEN_GAP:-60}   # nejmenší odstup dvou povelů v sekundách
+
+if [ "$NTFY_ENABLED" != yes ] || [ -z "$NTFY_TOPICS" ]; then
+    echo "$(t "Oznámení jsou vypnutá nebo chybí kanál, neposlouchám." "Notifications are off or no channel is set, not listening.")"
+    exit 0
+fi
+command -v curl >/dev/null 2>&1 || { echo "$(t "Chybí program curl." "curl is missing.")" >&2; exit 0; }
+
+# Je zpráva povel? Čte jeden řádek JSON od ntfy.
+is_command() {
+    [[ "$1" == *'"event":"message"'* ]] || return 1
+    local re='"message":"(triggered|souhrn|stav|status|summary)"'
+    [[ "${1,,}" =~ $re ]]
+}
+
+curl_config() {
+    printf 'url = "%s/%s/json"\n' "$NTFY_SERVER" "${NTFY_TOPICS// /,}"
+    [ -n "$NTFY_TOKEN" ] && printf 'header = "Authorization: Bearer %s"\n' "$NTFY_TOKEN"
+    return 0
+}
+
+# chybové hlášky curl do záznamu, ale bez názvů kanálů a tokenu
+mask_err() {
+    local l tp
+    while IFS= read -r l; do
+        for tp in $NTFY_TOPICS; do l=${l//"$tp"/***}; done
+        [ -n "$NTFY_TOKEN" ] && l=${l//"$NTFY_TOKEN"/***}
+        printf '%s\n' "$l" >&2
+    done
+}
+
+echo "$(t "Poslouchám povely v" "Listening for commands in") $(wc -w <<< "$NTFY_TOPICS") $(t "kanálech" "channels")"
+last=0
+while IFS= read -r line; do
+    is_command "$line" || continue
+    now=$(date +%s)
+    if [ $((now - last)) -lt "$MIN_GAP" ]; then
+        echo "$(t "Povel přišel moc brzy po předchozím, přeskakuji." "Command came too soon after the previous one, skipping.")"
+        continue
+    fi
+    last=$now
+    echo "$(t "Povel z ntfy: posílám souhrn." "Command from ntfy: sending the summary.")"
+    systemctl --user start --no-block snowflake-notify.service
+done < <(curl -sS -N --connect-timeout 15 -K <(curl_config) 2> >(mask_err))
+
+echo "$(t "Spojení s ntfy skončilo, za chvíli to zkusím znovu." "The ntfy connection ended, retrying shortly.")" >&2
+exit 1

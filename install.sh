@@ -112,13 +112,13 @@ apply_install() {
     say STEP "$(t "Kopíruji soubory…" "Copying files…")"
     local fail=0 u
     install -d "$SFT_BIN_DIR" "$SFT_UNIT_DIR" "$SFT_APPS_DIR" "$SFT_DATA_DIR/lib" "$SFT_DATA_DIR/icons" || fail=1
-    for f in snowflake-dashboard snowflake-notify snowflake-wait-time snowflake-diagnose snowflake-tray; do
+    for f in snowflake-dashboard snowflake-notify snowflake-listen snowflake-wait-time snowflake-diagnose snowflake-tray; do
         install -m 755 "$HERE/bin/$f" "$SFT_BIN_DIR/$f" || fail=1
     done
     install -m 644 "$HERE/lib/snowflake-common.sh" "$SFT_DATA_DIR/lib/snowflake-common.sh" || fail=1
     install -m 644 "$HERE/icons/snowflake-dashboard.svg" "$SFT_DATA_DIR/icons/snowflake-dashboard.svg" || fail=1
     install -m 755 "$HERE/uninstall.sh" "$SFT_DATA_DIR/uninstall.sh" || fail=1
-    for u in snowflake-proxy.service snowflake-notify.service snowflake-notify.timer; do
+    for u in snowflake-proxy.service snowflake-notify.service snowflake-notify.timer snowflake-listen.service; do
         sed "s|@PODMAN@|$PODMAN|g" "$HERE/systemd/$u" > "$SFT_UNIT_DIR/$u" || fail=1
     done
     # staré samostatné čekání na čas je teď přímo ve službě

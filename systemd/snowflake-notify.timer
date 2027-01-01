@@ -4,9 +4,12 @@
 Description=Snowflake summary via ntfy (timer)
 
 [Timer]
-OnBootSec=5min
+# První souhrn 5 minut po každém spuštění časovače (po startu počítače, po instalaci,
+# po změně intervalu). Bez toho by po výměně souborů časovač čekal navždy, protože
+# OnUnitActiveSec počítá od posledního odeslání a to systemd zapomene.
+# First summary 5 min after every timer start, so a reinstall cannot leave it stuck.
+OnActiveSec=5min
 OnUnitActiveSec=30min
-Persistent=true
 
 [Install]
 WantedBy=timers.target

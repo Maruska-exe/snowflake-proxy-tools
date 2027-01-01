@@ -149,7 +149,7 @@ render() {
 
     local ntfy_str
     if [ "$NTFY_ENABLED" = yes ] && [ -n "$NTFY_TOPICS" ]; then
-        ntfy_str="${B_GREEN}$(t "zapnutá" "on")${B_RESET} ${B_DIM}($(sft_human_mins "$NTFY_INTERVAL_MIN"))${B_RESET}"
+        ntfy_str="${B_GREEN}$(t "zapnutá" "on")${B_RESET} ${B_DIM}($(sft_human_mins "$NTFY_INTERVAL_MIN"), $(t "hned: prázdná zpráva v appce ntfy" "now: empty message in the ntfy app"))${B_RESET}"
     else
         ntfy_str="${B_DIM}$(t "vypnutá" "off")${B_RESET}"
     fi

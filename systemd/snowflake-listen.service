@@ -1,0 +1,15 @@
+# Snowflake Proxy Tools — souhrn na povel z aplikace ntfy / summary on request from the ntfy app
+# Poslouchá kanály ntfy. Na zprávu „triggered“ (tlačítko v aplikaci) hned pošle souhrn.
+[Unit]
+Description=Snowflake summary on request via ntfy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/snowflake-listen
+# když spojení spadne (bez internetu, restart serveru), zkusit znovu za 30 s
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

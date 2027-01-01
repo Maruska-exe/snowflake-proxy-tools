@@ -6,7 +6,7 @@
 # This file is not run on its own, other scripts load it (bash).
 
 SFT_NAME=snowflake-proxy-tools
-SFT_VERSION=0.3.2
+SFT_VERSION=0.3.3
 SFT_UNIT=snowflake-proxy
 SFT_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$SFT_NAME"
 SFT_CONFIG="$SFT_CONFIG_DIR/config"
@@ -122,8 +122,12 @@ sft_apply_notify_interval() {
     if [ "$NTFY_ENABLED" = yes ]; then
         systemctl --user enable --now snowflake-notify.timer >/dev/null 2>&1
         systemctl --user restart snowflake-notify.timer >/dev/null 2>&1
+        # posluchač povelů „triggered“ (restart, ať vezme nové kanály)
+        systemctl --user enable snowflake-listen.service >/dev/null 2>&1
+        systemctl --user restart snowflake-listen.service >/dev/null 2>&1
     else
         systemctl --user disable --now snowflake-notify.timer >/dev/null 2>&1
+        systemctl --user disable --now snowflake-listen.service >/dev/null 2>&1
     fi
     return 0
 }

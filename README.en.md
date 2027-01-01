@@ -69,6 +69,17 @@ Everything installs **into your home folder only**. Nothing goes into the system
 4. In the settings press **`2`** to turn notifications on and **`8`** for a test notification.
    “It works!” should arrive on your phone.
 
+### “I want a summary right now”
+
+In the **ntfy** app open your channel and **send an empty message**: type nothing and tap
+the **send** button (arrow). ntfy turns it into the message “triggered” and Snowflake sends a
+summary within a minute. Typing **`summary`** or **`status`** works too.
+
+- At most once a minute, more frequent commands are skipped.
+- Nothing from the message content is ever executed. The only thing the command does is send a summary.
+- Anyone who knows the channel name can request a summary too. That is why the channel is secret.
+- It only listens while notifications are on (`N` → `2`).
+
 ### “Notifications don't arrive”
 
 - Try **`N` → `8`** (test notification) in the dashboard. It shows whether sending worked.
@@ -163,9 +174,9 @@ and replaces it. It keeps the ntfy channel from `~/.snowflake-ntfy-topic`.
 
 | What | Where |
 |---|---|
-| commands `snowflake-dashboard`, `snowflake-notify`, `snowflake-wait-time`, `snowflake-diagnose`, `snowflake-tray` | `~/.local/bin/` |
+| commands `snowflake-dashboard`, `snowflake-notify`, `snowflake-listen`, `snowflake-wait-time`, `snowflake-diagnose`, `snowflake-tray` | `~/.local/bin/` |
 | clock icon at login | `~/.config/autostart/snowflake-tray.desktop` |
-| services `snowflake-proxy.service`, `snowflake-notify.service` + `.timer` | `~/.config/systemd/user/` |
+| services `snowflake-proxy.service`, `snowflake-notify.service` + `.timer`, `snowflake-listen.service` (summary on request) | `~/.config/systemd/user/` |
 | settings (**secret**, readable only by you) | `~/.config/snowflake-proxy-tools/config` |
 | library, icon, uninstaller, install log, diagnostics, backups | `~/.local/share/snowflake-proxy-tools/` |
 | menu launchers | `~/.local/share/applications/` |
