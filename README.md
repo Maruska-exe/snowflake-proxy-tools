@@ -39,7 +39,10 @@ Všechno se instaluje **jen do tvé domovské složky**. Nic do systému a **bez
    sudo apt install podman curl
    ```
    *(`curl` je potřeba jen pro oznámení do mobilu.)*
-2. **Stáhni si balíček:** na stránce repozitáře klikni na zelené tlačítko **Code → Download ZIP**.
+2. **Stáhni si balíček:** otevři [nejnovější vydání](https://github.com/Maruska-exe/snowflake-proxy-tools/releases/latest)
+   a dole v části **Assets** klikni na **Source code (zip)**. To je vyzkoušená verze.
+   *(Zelené tlačítko **Code → Download ZIP** na hlavní stránce stáhne nejnovější stav,
+   který ještě nemusí být vydaný.)*
 3. **Rozbal ho:** dvakrát klikni na stažený ZIP a rozbal ho, třeba do složky *Stažené*.
 4. **Spusť instalátor:** ve složce dvakrát klikni na **`install.sh`**. Když se systém zeptá, co s tím,
    vyber **Spustit** (*Run / Execute*).

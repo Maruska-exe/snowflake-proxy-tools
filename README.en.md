@@ -39,7 +39,10 @@ Everything installs **into your home folder only**. Nothing goes into the system
    sudo apt install podman curl
    ```
    *(`curl` is only needed for phone notifications.)*
-2. **Download the kit:** on the repository page click the green **Code → Download ZIP** button.
+2. **Download the kit:** open the [latest release](https://github.com/Maruska-exe/snowflake-proxy-tools/releases/latest)
+   and under **Assets** click **Source code (zip)**. That is the tested version.
+   *(The green **Code → Download ZIP** button on the main page downloads the newest state,
+   which may not be released yet.)*
 3. **Unpack it:** double-click the downloaded ZIP and extract it, e.g. into *Downloads*.
 4. **Run the installer:** in the folder double-click **`install.sh`**. If the system asks what to do,
    choose **Run** / **Execute**.
